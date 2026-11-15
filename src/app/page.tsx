@@ -161,36 +161,33 @@ export default function Home() {
   function capturePhoto() {
     const video = videoRef.current;
     const canvas = canvasRef.current;
-    if (!video || !canvas || video.videoWidth === 0) {
-      setScanStatus("Önce kamerayı açın");
+    if (!video || !canvas) {
+      setScanStatus("Kamera görüntüsü hazır değil");
       return;
     }
-    const sourceRatio = video.videoWidth / video.videoHeight;
+    const sourceWidth = video.videoWidth || video.clientWidth;
+    const sourceHeight = video.videoHeight || video.clientHeight;
+    if (sourceWidth === 0 || sourceHeight === 0) {
+      setScanStatus("Kamera görüntüsü henüz hazır değil");
+      return;
+    }
+    const sourceRatio = sourceWidth / sourceHeight;
     const paperRatio = 21 / 29.7;
     let sourceX = 0;
     let sourceY = 0;
-    let sourceWidth = video.videoWidth;
-    let sourceHeight = video.videoHeight;
     if (sourceRatio > paperRatio) {
-      sourceWidth = Math.round(video.videoHeight * paperRatio);
-      sourceX = Math.round((video.videoWidth - sourceWidth) / 2);
+      const cropWidth = Math.round(sourceHeight * paperRatio);
+      sourceX = Math.round((sourceWidth - cropWidth) / 2);
+      canvas.width = 840;
+      canvas.height = 1188;
+      canvas.getContext("2d")?.drawImage(video, sourceX, 0, cropWidth, sourceHeight, 0, 0, canvas.width, canvas.height);
     } else {
-      sourceHeight = Math.round(video.videoWidth / paperRatio);
-      sourceY = Math.round((video.videoHeight - sourceHeight) / 2);
+      const cropHeight = Math.round(sourceWidth / paperRatio);
+      sourceY = Math.round((sourceHeight - cropHeight) / 2);
+      canvas.width = 840;
+      canvas.height = 1188;
+      canvas.getContext("2d")?.drawImage(video, 0, sourceY, sourceWidth, cropHeight, 0, 0, canvas.width, canvas.height);
     }
-    canvas.width = 840;
-    canvas.height = 1188;
-    canvas.getContext("2d")?.drawImage(
-      video,
-      sourceX,
-      sourceY,
-      sourceWidth,
-      sourceHeight,
-      0,
-      0,
-      canvas.width,
-      canvas.height,
-    );
     setCapturedPhoto(canvas.toDataURL("image/jpeg", 0.88));
     setPhotoSize({ width: canvas.width, height: canvas.height });
     setObjectPoints([]);
@@ -291,7 +288,18 @@ export default function Home() {
                   {streamError && <p className="error-text">{streamError}</p>}
                   <div className="camera-actions">
                     <button type="button" className="button secondary" onClick={() => void toggleCamera()}>{cameraOn ? "Kamerayı kapat" : "Kamerayı aç"}</button>
-                    <button type="button" className="button secondary" disabled={!cameraOn || Boolean(capturedPhoto)} onClick={capturePhoto}>Fotoğraf çek</button>
+                    <button
+                      type="button"
+                      className="button secondary"
+                      disabled={!cameraOn || Boolean(capturedPhoto)}
+                      onClick={capturePhoto}
+                      onPointerUp={(event) => {
+                        if (event.pointerType !== "mouse") {
+                          event.preventDefault();
+                          capturePhoto();
+                        }
+                      }}
+                    >Fotoğraf çek</button>
                     {capturedPhoto && <button type="button" className="button secondary" onClick={retakePhoto}>Yeniden çek</button>}
                     <button type="button" className="button primary" onClick={addMeasurement}>Ölçümü kaydet <span>→</span></button>
                   </div>
