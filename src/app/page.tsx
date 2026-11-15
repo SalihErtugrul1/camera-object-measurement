@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { isSupabaseConfigured, supabase, type MeasurementRow, type ReferenceRow } from "@/lib/supabase";
 
 type View = "measure" | "dashboard" | "training";
@@ -29,10 +29,11 @@ const initialRules: Rule[] = [
 export default function Home() {
   const [view, setView] = useState<View>("measure");
   const [cameraOn, setCameraOn] = useState(false);
-  const [measurements, setMeasurements] = useState(initialMeasurements);
-  const [rules, setRules] = useState(initialRules);
+  const [measurements, setMeasurements] = useState(() => isSupabaseConfigured ? [] : initialMeasurements);
+  const [rules, setRules] = useState(() => isSupabaseConfigured ? [] : initialRules);
   const [streamError, setStreamError] = useState("");
   const [scanStatus, setScanStatus] = useState("A4 bekleniyor");
+  const [dataStatus, setDataStatus] = useState("");
   const [scanResult, setScanResult] = useState<ScanResult>({ size: 5.1, object: "Silgi", confidence: 96 });
   const [capturedPhoto, setCapturedPhoto] = useState<string | null>(null);
   const [photoSize, setPhotoSize] = useState({ width: 0, height: 0 });
@@ -40,6 +41,36 @@ export default function Home() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const photoRef = useRef<HTMLImageElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
+
+  const loadCloudData = useCallback(async () => {
+    if (!supabase) return false;
+
+    const [{ data: measurementRows, error: measurementsError }, { data: referenceRows, error: referencesError }] = await Promise.all([
+      supabase.from("measurements").select("*").order("created_at", { ascending: false }).limit(50),
+      supabase.from("references").select("*").order("created_at", { ascending: true }),
+    ]);
+
+    if (measurementsError || referencesError) {
+      setDataStatus("Supabase okunamadı: " + (measurementsError?.message ?? referencesError?.message));
+      return false;
+    }
+
+    setMeasurements((measurementRows ?? []).map((row: MeasurementRow) => ({
+      id: row.id,
+      object: row.object_name,
+      size: Number(row.size_cm),
+      confidence: Number(row.confidence),
+      time: new Date(row.created_at).toLocaleTimeString("tr-TR"),
+    })));
+    setRules((referenceRows ?? []).map((row: ReferenceRow) => ({
+      name: row.name,
+      min: Number(row.min_cm),
+      max: Number(row.max_cm),
+      color: row.color,
+    })));
+    setDataStatus("Veriler senkronize");
+    return true;
+  }, []);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -60,44 +91,23 @@ export default function Home() {
     const client = supabase;
     if (client === null) return;
 
-    let active = true;
-    async function loadCloudData(cloudClient: NonNullable<typeof supabase>) {
-      const [{ data: measurementRows }, { data: referenceRows }] = await Promise.all([
-        cloudClient.from("measurements").select("*").order("created_at", { ascending: false }).limit(50),
-        cloudClient.from("references").select("*").order("created_at", { ascending: true }),
-      ]);
-      if (!active) return;
-      if (measurementRows) {
-        setMeasurements(measurementRows.map((row: MeasurementRow) => ({
-          id: row.id,
-          object: row.object_name,
-          size: Number(row.size_cm),
-          confidence: Number(row.confidence),
-          time: new Date(row.created_at).toLocaleTimeString("tr-TR"),
-        })));
-      }
-      if (referenceRows?.length) {
-        setRules(referenceRows.map((row: ReferenceRow) => ({
-          name: row.name,
-          min: Number(row.min_cm),
-          max: Number(row.max_cm),
-          color: row.color,
-        })));
-      }
-    }
-
-    void loadCloudData(client);
+    const initialRefresh = window.setTimeout(() => void loadCloudData(), 0);
     const channel = client
       .channel("measure-ai-live")
-      .on("postgres_changes", { event: "*", schema: "public", table: "measurements" }, () => void loadCloudData(client))
-      .on("postgres_changes", { event: "*", schema: "public", table: "references" }, () => void loadCloudData(client))
+      .on("postgres_changes", { event: "*", schema: "public", table: "measurements" }, () => void loadCloudData())
+      .on("postgres_changes", { event: "*", schema: "public", table: "references" }, () => void loadCloudData())
       .subscribe();
+    const refreshTimer = window.setInterval(() => void loadCloudData(), 5000);
+    const refreshOnFocus = () => void loadCloudData();
+    window.addEventListener("focus", refreshOnFocus);
 
     return () => {
-      active = false;
+      window.clearInterval(refreshTimer);
+      window.clearTimeout(initialRefresh);
+      window.removeEventListener("focus", refreshOnFocus);
       void client.removeChannel(channel);
     };
-  }, []);
+  }, [loadCloudData]);
 
   async function toggleCamera() {
     if (cameraOn) {
@@ -135,26 +145,34 @@ export default function Home() {
     }
   }
 
-  function addMeasurement() {
+  async function addMeasurement() {
     const size = scanResult.size;
     const matchedRule = rules.find((rule) => size >= rule.min && size <= rule.max);
-    const now = new Date();
-    setMeasurements((current) => [
-      {
-        id: Date.now(),
-        object: matchedRule?.name ?? scanResult.object,
-        size,
-        confidence: scanResult.confidence,
-        time: now.toLocaleTimeString("tr-TR"),
-      },
-      ...current,
-    ]);
     if (supabase) {
-      void supabase.from("measurements").insert({
+      setDataStatus("Ölçüm kaydediliyor...");
+      const { error } = await supabase.from("measurements").insert({
         object_name: matchedRule?.name ?? scanResult.object,
         size_cm: size,
         confidence: scanResult.confidence,
       });
+      if (error) {
+        setDataStatus("Ölçüm kaydedilemedi: " + error.message);
+        return;
+      }
+      await loadCloudData();
+      setDataStatus("Ölçüm PC paneline gönderildi");
+    } else {
+      setMeasurements((current) => [
+        {
+          id: Date.now(),
+          object: matchedRule?.name ?? scanResult.object,
+          size,
+          confidence: scanResult.confidence,
+          time: new Date().toLocaleTimeString("tr-TR"),
+        },
+        ...current,
+      ]);
+      setDataStatus("Demo modu: Supabase bağlantısı yok");
     }
   }
 
@@ -221,7 +239,7 @@ export default function Home() {
             <small>Akıllı nesne ölçüm sistemi</small>
           </div>
         </div>
-        <div className="connection"><i /> {isSupabaseConfigured ? "Canlı bağlantı" : "Demo modu"} <b>●</b></div>
+        <div className="connection"><i /> {dataStatus || (isSupabaseConfigured ? "Canlı bağlantı" : "Demo modu")} <b>●</b></div>
       </header>
 
       <div className="workspace">
@@ -292,7 +310,7 @@ export default function Home() {
           )}
 
           {view === "dashboard" && <Dashboard measurements={measurements} />}
-          {view === "training" && <Training rules={rules} setRules={setRules} />}
+          {view === "training" && <Training rules={rules} setRules={setRules} setDataStatus={setDataStatus} loadCloudData={loadCloudData} />}
         </section>
       </div>
     </main>
@@ -307,23 +325,44 @@ function MeasurementTable({ measurements }: { measurements: Measurement[] }) {
   return <div className="table-wrap"><table><thead><tr><th>NESNE</th><th>ÖLÇÜ</th><th>GÜVEN</th><th>ZAMAN</th><th>DURUM</th></tr></thead><tbody>{measurements.map((item) => <tr key={item.id}><td><b>{item.object}</b></td><td>{item.size.toString().replace(".", ",")} cm</td><td><span className="confidence-pill">{item.confidence}%</span></td><td>{item.time}</td><td><span className="match-pill">Eşleşti</span></td></tr>)}</tbody></table></div>;
 }
 
-function Training({ rules, setRules }: { rules: Rule[]; setRules: React.Dispatch<React.SetStateAction<Rule[]>> }) {
+function Training({ rules, setRules, setDataStatus, loadCloudData }: { rules: Rule[]; setRules: React.Dispatch<React.SetStateAction<Rule[]>>; setDataStatus: React.Dispatch<React.SetStateAction<string>>; loadCloudData: () => Promise<boolean> }) {
   const [name, setName] = useState("");
   const [min, setMin] = useState("");
   const [max, setMax] = useState("");
-  function addRule() {
+  async function addRule() {
     if (!name || !min || !max) return;
     const newRule = { name, min: Number(min), max: Number(max), color: "purple" };
-    setRules((current) => [...current, newRule]);
     if (supabase) {
-      void supabase.from("references").insert({
+      const { error } = await supabase.from("references").insert({
         name: newRule.name,
         min_cm: newRule.min,
         max_cm: newRule.max,
         color: newRule.color,
       });
+      if (error) {
+        setDataStatus("Referans kaydedilemedi: " + error.message);
+        return;
+      }
+      await loadCloudData();
+      setDataStatus("Referans kaydedildi ve PC paneline gönderildi");
+    } else {
+      setRules((current) => [...current, newRule]);
+      setDataStatus("Demo modu: referans yalnızca bu tarayıcıda");
     }
     setName(""); setMin(""); setMax("");
   }
-  return <><div className="page-heading"><div><p className="eyebrow">BİLGİSAYARDAN EĞİTİM</p><h1>Referans değerleri</h1><p className="muted">Ölçüm aralıklarını tanımlayın; sistem nesneyi otomatik sınıflandırsın.</p></div></div><div className="training-layout"><div className="rules-card card"><div className="card-title"><span>KAYITLI NESNELER</span><span className="muted">{rules.length} referans</span></div>{rules.map((rule) => <div className="rule-row" key={rule.name}><div className={`rule-icon ${rule.color}`}>▰</div><div className="rule-name"><b>{rule.name}</b><small>Boy aralığı</small></div><strong>{rule.min} – {rule.max} cm</strong><button type="button" onClick={() => { setRules((current) => current.filter((item) => item.name !== rule.name)); if (supabase) void supabase.from("references").delete().eq("name", rule.name); }}>×</button></div>)}</div><div className="add-rule card"><div className="card-title"><span>YENİ REFERANS EKLE</span></div><label>Nesne adı<input value={name} onChange={(e) => setName(e.target.value)} placeholder="Örn. Makas" /></label><div className="input-row"><label>Minimum (cm)<input value={min} onChange={(e) => setMin(e.target.value)} type="number" step="0.1" placeholder="0" /></label><label>Maksimum (cm)<input value={max} onChange={(e) => setMax(e.target.value)} type="number" step="0.1" placeholder="0" /></label></div><button type="button" className="button primary full" onClick={addRule}>Referansı kaydet <span>→</span></button></div></div></>;
+  async function deleteRule(nameToDelete: string) {
+    if (!supabase) {
+      setRules((current) => current.filter((item) => item.name !== nameToDelete));
+      return;
+    }
+    const { error } = await supabase.from("references").delete().eq("name", nameToDelete);
+    if (error) {
+      setDataStatus("Referans silinemedi: " + error.message);
+      return;
+    }
+    await loadCloudData();
+    setDataStatus("Referans silindi");
+  }
+  return <><div className="page-heading"><div><p className="eyebrow">BİLGİSAYARDAN EĞİTİM</p><h1>Referans değerleri</h1><p className="muted">Ölçüm aralıklarını tanımlayın; sistem nesneyi otomatik sınıflandırsın.</p></div></div><div className="training-layout"><div className="rules-card card"><div className="card-title"><span>KAYITLI NESNELER</span><span className="muted">{rules.length} referans</span></div>{rules.map((rule) => <div className="rule-row" key={rule.name}><div className={`rule-icon ${rule.color}`}>▰</div><div className="rule-name"><b>{rule.name}</b><small>Boy aralığı</small></div><strong>{rule.min} – {rule.max} cm</strong><button type="button" onClick={() => void deleteRule(rule.name)}>×</button></div>)}</div><div className="add-rule card"><div className="card-title"><span>YENİ REFERANS EKLE</span></div><label>Nesne adı<input value={name} onChange={(e) => setName(e.target.value)} placeholder="Örn. Makas" /></label><div className="input-row"><label>Minimum (cm)<input value={min} onChange={(e) => setMin(e.target.value)} type="number" step="0.1" placeholder="0" /></label><label>Maksimum (cm)<input value={max} onChange={(e) => setMax(e.target.value)} type="number" step="0.1" placeholder="0" /></label></div><button type="button" className="button primary full" onClick={addRule}>Referansı kaydet <span>→</span></button></div></div></>;
 }
