@@ -6,33 +6,6 @@ import { isSupabaseConfigured, supabase, type MeasurementRow, type ReferenceRow 
 type View = "measure" | "dashboard" | "training";
 type ScanResult = { size: number; object: string; confidence: number };
 type Rule = { name: string; min: number; max: number; color: string };
-type CvMat = { rows: number; cols: number; delete: () => void };
-type CvMatVector = { size: () => number; get: (index: number) => CvMat; delete: () => void };
-type CvApi = {
-  Mat: new () => CvMat;
-  MatVector: new () => CvMatVector;
-  Size: new (width: number, height: number) => unknown;
-  imread: (canvas: HTMLCanvasElement) => CvMat;
-  cvtColor: (source: CvMat, target: CvMat, code: number) => void;
-  GaussianBlur: (source: CvMat, target: CvMat, size: unknown, sigma: number) => void;
-  Canny: (source: CvMat, target: CvMat, low: number, high: number) => void;
-  threshold: (source: CvMat, target: CvMat, threshold: number, maxValue: number, type: number) => void;
-  findContours: (edges: CvMat, contours: CvMatVector, hierarchy: CvMat, mode: number, method: number) => void;
-  arcLength: (contour: CvMat, closed: boolean) => number;
-  approxPolyDP: (contour: CvMat, polygon: CvMat, epsilon: number, closed: boolean) => void;
-  boundingRect: (polygon: CvMat) => { x: number; y: number; width: number; height: number };
-  contourArea: (polygon: CvMat) => number;
-  COLOR_RGBA2GRAY: number;
-  RETR_EXTERNAL: number;
-  CHAIN_APPROX_SIMPLE: number;
-  THRESH_BINARY: number;
-};
-
-declare global {
-  interface Window {
-    cv?: CvApi & { onRuntimeInitialized?: () => void };
-  }
-}
 type Measurement = {
   id: number;
   object: string;
@@ -53,31 +26,17 @@ const initialRules: Rule[] = [
   { name: "Ataş", min: 2, max: 4, color: "orange" },
 ];
 
-function loadOpenCv(): Promise<CvApi> {
-  if (window.cv?.Mat) return Promise.resolve(window.cv);
-  return new Promise((resolve, reject) => {
-    const script = document.createElement("script");
-    script.src = "https://docs.opencv.org/5.x/opencv.js";
-    script.async = true;
-    script.onerror = () => reject(new Error("OpenCV.js yüklenemedi"));
-    script.onload = () => {
-      if (window.cv?.Mat) resolve(window.cv);
-      else if (window.cv) window.cv.onRuntimeInitialized = () => window.cv && resolve(window.cv);
-      else reject(new Error("OpenCV.js hazır değil"));
-    };
-    document.head.appendChild(script);
-  });
-}
-
 export default function Home() {
   const [view, setView] = useState<View>("measure");
   const [cameraOn, setCameraOn] = useState(false);
   const [measurements, setMeasurements] = useState(initialMeasurements);
   const [rules, setRules] = useState(initialRules);
   const [streamError, setStreamError] = useState("");
-  const [isScanning, setIsScanning] = useState(false);
   const [scanStatus, setScanStatus] = useState("A4 bekleniyor");
   const [scanResult, setScanResult] = useState<ScanResult>({ size: 5.1, object: "Silgi", confidence: 96 });
+  const [capturedPhoto, setCapturedPhoto] = useState<string | null>(null);
+  const [photoSize, setPhotoSize] = useState({ width: 0, height: 0 });
+  const [objectPoints, setObjectPoints] = useState<{ x: number; y: number }[]>([]);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -165,7 +124,6 @@ export default function Home() {
 
   function stopCamera() {
     const video = videoRef.current;
-    setIsScanning(false);
     setScanStatus("Kamera kapalı");
     (video?.srcObject as MediaStream | null)
       ?.getTracks()
@@ -199,158 +157,49 @@ export default function Home() {
     }
   }
 
-  async function scanFrame() {
+  function capturePhoto() {
     const video = videoRef.current;
     const canvas = canvasRef.current;
     if (!video || !canvas || video.videoWidth === 0) {
       setScanStatus("Önce kamerayı açın");
       return;
     }
-    if (isScanning) return;
-
-    setIsScanning(true);
-    setScanStatus("Görüntü işleniyor...");
-    const scale = Math.min(1, 640 / video.videoWidth);
-    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
     canvas.getContext("2d")?.drawImage(video, 0, 0);
+    setCapturedPhoto(canvas.toDataURL("image/jpeg", 0.88));
+    setPhotoSize({ width: canvas.width, height: canvas.height });
+    setObjectPoints([]);
+    setScanStatus("Fotoğraf çekildi · nesnenin iki ucuna dokunun");
+  }
 
-    try {
-      const brightPaper = detectBrightPaper(canvas);
-      if (brightPaper) {
-        updateScanResult(brightPaper, []);
-        setIsScanning(false);
-        return;
-      }
-
-      const cv = await loadOpenCv();
-      const source = cv.imread(canvas);
-      const gray = new cv.Mat();
-      const edges = new cv.Mat();
-      const bright = new cv.Mat();
-      const contours = new cv.MatVector();
-      const hierarchy = new cv.Mat();
-      cv.cvtColor(source, gray, cv.COLOR_RGBA2GRAY);
-      cv.GaussianBlur(gray, gray, new cv.Size(5, 5), 0);
-      cv.Canny(gray, edges, 60, 160);
-      cv.threshold(gray, bright, 165, 255, cv.THRESH_BINARY);
-      cv.findContours(bright, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
-
-      const candidates: { area: number; rect: { x: number; y: number; width: number; height: number } }[] = [];
-      const rectangles: { area: number; rect: { x: number; y: number; width: number; height: number } }[] = [];
-      const objects: { area: number; rect: { x: number; y: number; width: number; height: number } }[] = [];
-      for (let index = 0; index < contours.size(); index += 1) {
-        const contour = contours.get(index);
-        const contourArea = cv.contourArea(contour);
-        const contourRect = cv.boundingRect(contour);
-        const perimeter = cv.arcLength(contour, true);
-        const polygon = new cv.Mat();
-        cv.approxPolyDP(contour, polygon, perimeter * 0.02, true);
-        if (polygon.rows === 4) {
-          const rect = cv.boundingRect(polygon);
-          const area = cv.contourArea(polygon);
-          if (area > source.rows * source.cols * 0.08) candidates.push({ area, rect });
-        }
-        if (contourArea > source.rows * source.cols * 0.08) {
-          const ratio = contourRect.width / Math.max(contourRect.height, 1);
-          if (ratio > 0.55 && ratio < 1.8) rectangles.push({ area: contourArea, rect: contourRect });
-        }
-        if (contourArea > source.rows * source.cols * 0.002) {
-          objects.push({ area: contourArea, rect: contourRect });
-        }
-        contour.delete();
-        polygon.delete();
-      }
-
-      const paperCandidates = candidates.length > 0 ? candidates : rectangles;
-      if (paperCandidates.length > 0) {
-        updateScanResult(paperCandidates.sort((a, b) => b.area - a.area)[0], objects);
-      } else {
-        const fallback = detectBrightPaper(canvas);
-        if (fallback) {
-          updateScanResult(fallback, []);
-        } else {
-          setScanStatus("A4 bulunamadı — kağıdın dört kenarını kadraja alın");
-        }
-      }
-
-      source.delete(); gray.delete(); edges.delete(); bright.delete(); contours.delete(); hierarchy.delete();
-    } catch {
-      const fallback = detectBrightPaper(canvas);
-      if (fallback) {
-        updateScanResult(fallback, []);
-      } else {
-        setScanStatus("A4 bulunamadı — kağıdın dört kenarını kadraja alın");
-      }
-    } finally {
-      setIsScanning(false);
+  function handlePhotoTap(event: React.MouseEvent<HTMLDivElement>) {
+    if (!capturedPhoto) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const point = {
+      x: ((event.clientX - bounds.left) / bounds.width) * photoSize.width,
+      y: ((event.clientY - bounds.top) / bounds.height) * photoSize.height,
+    };
+    const nextPoints = [...objectPoints, point].slice(-2);
+    setObjectPoints(nextPoints);
+    if (nextPoints.length === 2) {
+      const pixels = Math.hypot(nextPoints[1].x - nextPoints[0].x, nextPoints[1].y - nextPoints[0].y);
+      const cmPerPixel = 21 / photoSize.width;
+      const estimatedSize = Number((pixels * cmPerPixel).toFixed(1));
+      const matchedRule = rules.find((rule) => estimatedSize >= rule.min && estimatedSize <= rule.max);
+      setScanResult({
+        size: estimatedSize,
+        object: matchedRule?.name ?? "Bilinmeyen",
+        confidence: matchedRule ? 95 : 75,
+      });
+      setScanStatus(`Ölçüldü · ${estimatedSize.toString().replace(".", ",")} cm`);
     }
   }
 
-  function updateScanResult(
-    paper: { area: number; rect: { x: number; y: number; width: number; height: number } },
-    objects: { area: number; rect: { x: number; y: number; width: number; height: number } }[],
-  ) {
-    const shortSide = Math.min(paper.rect.width, paper.rect.height);
-    const paperLeft = paper.rect.x;
-    const paperTop = paper.rect.y;
-    const paperRight = paperLeft + paper.rect.width;
-    const paperBottom = paperTop + paper.rect.height;
-    const object = objects
-      .filter(({ area, rect }) => {
-        const inside = rect.x > paperLeft && rect.y > paperTop &&
-          rect.x + rect.width < paperRight && rect.y + rect.height < paperBottom;
-        return inside && area < paper.area * 0.35;
-      })
-      .sort((a, b) => b.area - a.area)[0];
-    const cmPerPixel = 21 / shortSide;
-    const objectPixels = object ? Math.max(object.rect.width, object.rect.height) : shortSide * 0.24;
-    const estimatedSize = Number((objectPixels * cmPerPixel).toFixed(1));
-    const matchedRule = rules.find((rule) => estimatedSize >= rule.min && estimatedSize <= rule.max);
-    setScanResult({
-      size: estimatedSize,
-      object: matchedRule?.name ?? "Bilinmeyen",
-      confidence: matchedRule ? 94 : 71,
-    });
-    setScanStatus(`A4 algılandı · ${shortSide}px kısa kenar`);
-  }
-
-  function detectBrightPaper(canvas: HTMLCanvasElement) {
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    if (!context) return null;
-    const { data, width, height } = context.getImageData(0, 0, canvas.width, canvas.height);
-    let minX = width;
-    let minY = height;
-    let maxX = 0;
-    let maxY = 0;
-    let brightPixels = 0;
-    const step = Math.max(2, Math.floor(Math.min(width, height) / 420));
-
-    for (let y = 0; y < height; y += step) {
-      for (let x = 0; x < width; x += step) {
-        const index = (y * width + x) * 4;
-        const red = data[index];
-        const green = data[index + 1];
-        const blue = data[index + 2];
-        const average = (red + green + blue) / 3;
-        const neutral = Math.max(red, green, blue) - Math.min(red, green, blue) < 105;
-        if (average > 115 && neutral) {
-          brightPixels += 1;
-          minX = Math.min(minX, x);
-          minY = Math.min(minY, y);
-          maxX = Math.max(maxX, x);
-          maxY = Math.max(maxY, y);
-        }
-      }
-    }
-
-    const boxWidth = maxX - minX;
-    const boxHeight = maxY - minY;
-    const area = boxWidth * boxHeight;
-    if (brightPixels < 100 || area < width * height * 0.08) return null;
-    const ratio = boxWidth / Math.max(boxHeight, 1);
-    if (ratio < 0.45 || ratio > 2.2) return null;
-    return { area, rect: { x: minX, y: minY, width: boxWidth, height: boxHeight } };
+  function retakePhoto() {
+    setCapturedPhoto(null);
+    setObjectPoints([]);
+    setScanStatus("Kamera hazır · fotoğraf çekin");
   }
 
   return (
@@ -379,8 +228,8 @@ export default function Home() {
             <span>⚙</span> Referans değerleri
           </button>
           <div className="side-help">
-            <strong>A4 kalibrasyonu</strong>
-            <p>Kağıdı tamamen kadraja alın. Sistem köşeleri otomatik algılar.</p>
+            <strong>A4 kadrajı</strong>
+            <p>A4 kağıdını kadrajın tamamına hizalayın. Fotoğraf çekildikten sonra nesnenin iki ucunu seçin.</p>
             <span className="status-dot">✓ Hazır</span>
           </div>
           <div className="sidebar-footer">v0.1.0 · Eğitim projesi</div>
@@ -395,10 +244,10 @@ export default function Home() {
               </div>
               <div className="measure-grid">
                 <div className="camera-card card">
-                  <div className="camera-toolbar"><span><i className="green-dot" /> Kamera görüntüsü</span><span className="toolbar-note">A4 algılama: <b>otomatik</b></span></div>
-                  <div className="camera-stage">
-                    <video ref={videoRef} className={cameraOn ? "video active" : "video"} playsInline muted autoPlay />
-                    <canvas ref={canvasRef} className="hidden-canvas" />
+                  <div className="camera-toolbar"><span><i className="green-dot" /> Kamera görüntüsü</span><span className="toolbar-note">Ölçek: <b>A4 kadrajı</b></span></div>
+                  <div className="camera-stage" onClick={handlePhotoTap}>
+                    <video ref={videoRef} className={cameraOn && !capturedPhoto ? "video active" : "video"} playsInline muted autoPlay />
+                    {capturedPhoto && <img className="captured-photo" src={capturedPhoto} alt="Çekilen A4 fotoğrafı" />}
                     <div className="demo-scene">
                       <div className="paper">
                         <div className="paper-label">A4 · 21 × 29,7 cm</div>
@@ -407,14 +256,16 @@ export default function Home() {
                       </div>
                     </div>
                     <div className="scan-corners"><b /><b /><b /><b /></div>
+                    {objectPoints.map((point, index) => <span className="object-point" key={`${point.x}-${point.y}`} style={{ left: `${(point.x / photoSize.width) * 100}%`, top: `${(point.y / photoSize.height) * 100}%` }}>{index + 1}</span>)}
                     <div className="scan-label"><i /> {scanStatus}</div>
-                    <div className="camera-hint">Nesneyi kağıdın üzerine yerleştirin</div>
+                    <div className="camera-hint">{capturedPhoto ? "Nesnenin iki ucuna dokunun" : "A4'ü kadraja tamamen alın"}</div>
                   </div>
                   {streamError && <p className="error-text">{streamError}</p>}
                   <div className="camera-actions">
                     <button type="button" className="button secondary" onClick={() => void toggleCamera()}>{cameraOn ? "Kamerayı kapat" : "Kamerayı aç"}</button>
-                    <button type="button" className="button secondary" disabled={!cameraOn} onClick={() => void scanFrame()}>{isScanning ? "Taranıyor..." : "A4'ü tara"}</button>
-                    <button type="button" className="button primary" disabled={isScanning} onClick={addMeasurement}>Ölçümü kaydet <span>→</span></button>
+                    <button type="button" className="button secondary" disabled={!cameraOn || Boolean(capturedPhoto)} onClick={capturePhoto}>Fotoğraf çek</button>
+                    {capturedPhoto && <button type="button" className="button secondary" onClick={retakePhoto}>Yeniden çek</button>}
+                    <button type="button" className="button primary" onClick={addMeasurement}>Ölçümü kaydet <span>→</span></button>
                   </div>
                 </div>
                 <div className="result-column">
