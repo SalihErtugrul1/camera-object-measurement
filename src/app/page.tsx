@@ -39,6 +39,7 @@ export default function Home() {
   const [objectPoints, setObjectPoints] = useState<{ x: number; y: number }[]>([]);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const photoRef = useRef<HTMLImageElement>(null);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -164,21 +165,48 @@ export default function Home() {
       setScanStatus("Önce kamerayı açın");
       return;
     }
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    canvas.getContext("2d")?.drawImage(video, 0, 0);
+    const sourceRatio = video.videoWidth / video.videoHeight;
+    const paperRatio = 21 / 29.7;
+    let sourceX = 0;
+    let sourceY = 0;
+    let sourceWidth = video.videoWidth;
+    let sourceHeight = video.videoHeight;
+    if (sourceRatio > paperRatio) {
+      sourceWidth = Math.round(video.videoHeight * paperRatio);
+      sourceX = Math.round((video.videoWidth - sourceWidth) / 2);
+    } else {
+      sourceHeight = Math.round(video.videoWidth / paperRatio);
+      sourceY = Math.round((video.videoHeight - sourceHeight) / 2);
+    }
+    canvas.width = 840;
+    canvas.height = 1188;
+    canvas.getContext("2d")?.drawImage(
+      video,
+      sourceX,
+      sourceY,
+      sourceWidth,
+      sourceHeight,
+      0,
+      0,
+      canvas.width,
+      canvas.height,
+    );
     setCapturedPhoto(canvas.toDataURL("image/jpeg", 0.88));
     setPhotoSize({ width: canvas.width, height: canvas.height });
     setObjectPoints([]);
+    stopCamera();
+    setCameraOn(false);
     setScanStatus("Fotoğraf çekildi · nesnenin iki ucuna dokunun");
   }
 
   function handlePhotoTap(event: React.MouseEvent<HTMLDivElement>) {
     if (!capturedPhoto) return;
-    const bounds = event.currentTarget.getBoundingClientRect();
+    const image = photoRef.current;
+    if (!image) return;
+    const bounds = image.getBoundingClientRect();
     const point = {
-      x: ((event.clientX - bounds.left) / bounds.width) * photoSize.width,
-      y: ((event.clientY - bounds.top) / bounds.height) * photoSize.height,
+      x: Math.max(0, Math.min(photoSize.width, ((event.clientX - bounds.left) / bounds.width) * photoSize.width)),
+      y: Math.max(0, Math.min(photoSize.height, ((event.clientY - bounds.top) / bounds.height) * photoSize.height)),
     };
     const nextPoints = [...objectPoints, point].slice(-2);
     setObjectPoints(nextPoints);
@@ -247,7 +275,7 @@ export default function Home() {
                   <div className="camera-toolbar"><span><i className="green-dot" /> Kamera görüntüsü</span><span className="toolbar-note">Ölçek: <b>A4 kadrajı</b></span></div>
                   <div className="camera-stage" onClick={handlePhotoTap}>
                     <video ref={videoRef} className={cameraOn && !capturedPhoto ? "video active" : "video"} playsInline muted autoPlay />
-                    {capturedPhoto && <img className="captured-photo" src={capturedPhoto} alt="Çekilen A4 fotoğrafı" />}
+                    {capturedPhoto && <img ref={photoRef} className="captured-photo" src={capturedPhoto} alt="Çekilen A4 fotoğrafı" />}
                     <div className="demo-scene">
                       <div className="paper">
                         <div className="paper-label">A4 · 21 × 29,7 cm</div>
