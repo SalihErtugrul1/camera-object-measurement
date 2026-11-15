@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { isSupabaseConfigured, supabase, type MeasurementRow, type ReferenceRow } from "@/lib/supabase";
 
 type View = "measure" | "dashboard" | "training";
 type ScanResult = { size: number; object: string; confidence: number };
+type Rule = { name: string; min: number; max: number; color: string };
 type CvMat = { rows: number; cols: number; delete: () => void };
 type CvMatVector = { size: () => number; get: (index: number) => CvMat; delete: () => void };
 type CvApi = {
@@ -44,7 +46,7 @@ const initialMeasurements: Measurement[] = [
   { id: 3, object: "Silgi", size: 4.9, confidence: 98, time: "12:26:03" },
 ];
 
-const initialRules = [
+const initialRules: Rule[] = [
   { name: "Silgi", min: 4, max: 6, color: "mint" },
   { name: "Kalem", min: 15, max: 20, color: "blue" },
   { name: "Ataş", min: 2, max: 4, color: "orange" },
@@ -90,6 +92,49 @@ export default function Home() {
     };
   }, []);
 
+  useEffect(() => {
+    const client = supabase;
+    if (client === null) return;
+
+    let active = true;
+    async function loadCloudData(cloudClient: NonNullable<typeof supabase>) {
+      const [{ data: measurementRows }, { data: referenceRows }] = await Promise.all([
+        cloudClient.from("measurements").select("*").order("created_at", { ascending: false }).limit(50),
+        cloudClient.from("references").select("*").order("created_at", { ascending: true }),
+      ]);
+      if (!active) return;
+      if (measurementRows) {
+        setMeasurements(measurementRows.map((row: MeasurementRow) => ({
+          id: row.id,
+          object: row.object_name,
+          size: Number(row.size_cm),
+          confidence: Number(row.confidence),
+          time: new Date(row.created_at).toLocaleTimeString("tr-TR"),
+        })));
+      }
+      if (referenceRows?.length) {
+        setRules(referenceRows.map((row: ReferenceRow) => ({
+          name: row.name,
+          min: Number(row.min_cm),
+          max: Number(row.max_cm),
+          color: row.color,
+        })));
+      }
+    }
+
+    void loadCloudData(client);
+    const channel = client
+      .channel("measure-ai-live")
+      .on("postgres_changes", { event: "*", schema: "public", table: "measurements" }, () => void loadCloudData(client))
+      .on("postgres_changes", { event: "*", schema: "public", table: "references" }, () => void loadCloudData(client))
+      .subscribe();
+
+    return () => {
+      active = false;
+      void client.removeChannel(channel);
+    };
+  }, []);
+
   async function toggleCamera() {
     if (cameraOn) {
       (videoRef.current?.srcObject as MediaStream | null)
@@ -131,6 +176,13 @@ export default function Home() {
       },
       ...current,
     ]);
+    if (supabase) {
+      void supabase.from("measurements").insert({
+        object_name: matchedRule?.name ?? scanResult.object,
+        size_cm: size,
+        confidence: scanResult.confidence,
+      });
+    }
   }
 
   async function scanFrame() {
@@ -223,7 +275,7 @@ export default function Home() {
             <small>Akıllı nesne ölçüm sistemi</small>
           </div>
         </div>
-        <div className="connection"><i /> Sistem aktif <b>●</b></div>
+        <div className="connection"><i /> {isSupabaseConfigured ? "Canlı bağlantı" : "Demo modu"} <b>●</b></div>
       </header>
 
       <div className="workspace">
@@ -306,14 +358,23 @@ function MeasurementTable({ measurements }: { measurements: Measurement[] }) {
   return <div className="table-wrap"><table><thead><tr><th>NESNE</th><th>ÖLÇÜ</th><th>GÜVEN</th><th>ZAMAN</th><th>DURUM</th></tr></thead><tbody>{measurements.map((item) => <tr key={item.id}><td><b>{item.object}</b></td><td>{item.size.toString().replace(".", ",")} cm</td><td><span className="confidence-pill">{item.confidence}%</span></td><td>{item.time}</td><td><span className="match-pill">Eşleşti</span></td></tr>)}</tbody></table></div>;
 }
 
-function Training({ rules, setRules }: { rules: typeof initialRules; setRules: React.Dispatch<React.SetStateAction<typeof initialRules>> }) {
+function Training({ rules, setRules }: { rules: Rule[]; setRules: React.Dispatch<React.SetStateAction<Rule[]>> }) {
   const [name, setName] = useState("");
   const [min, setMin] = useState("");
   const [max, setMax] = useState("");
   function addRule() {
     if (!name || !min || !max) return;
-    setRules((current) => [...current, { name, min: Number(min), max: Number(max), color: "purple" }]);
+    const newRule = { name, min: Number(min), max: Number(max), color: "purple" };
+    setRules((current) => [...current, newRule]);
+    if (supabase) {
+      void supabase.from("references").insert({
+        name: newRule.name,
+        min_cm: newRule.min,
+        max_cm: newRule.max,
+        color: newRule.color,
+      });
+    }
     setName(""); setMin(""); setMax("");
   }
-  return <><div className="page-heading"><div><p className="eyebrow">BİLGİSAYARDAN EĞİTİM</p><h1>Referans değerleri</h1><p className="muted">Ölçüm aralıklarını tanımlayın; sistem nesneyi otomatik sınıflandırsın.</p></div></div><div className="training-layout"><div className="rules-card card"><div className="card-title"><span>KAYITLI NESNELER</span><span className="muted">{rules.length} referans</span></div>{rules.map((rule) => <div className="rule-row" key={rule.name}><div className={`rule-icon ${rule.color}`}>▰</div><div className="rule-name"><b>{rule.name}</b><small>Boy aralığı</small></div><strong>{rule.min} – {rule.max} cm</strong><button onClick={() => setRules((current) => current.filter((item) => item.name !== rule.name))}>×</button></div>)}</div><div className="add-rule card"><div className="card-title"><span>YENİ REFERANS EKLE</span></div><label>Nesne adı<input value={name} onChange={(e) => setName(e.target.value)} placeholder="Örn. Makas" /></label><div className="input-row"><label>Minimum (cm)<input value={min} onChange={(e) => setMin(e.target.value)} type="number" step="0.1" placeholder="0" /></label><label>Maksimum (cm)<input value={max} onChange={(e) => setMax(e.target.value)} type="number" step="0.1" placeholder="0" /></label></div><button className="button primary full" onClick={addRule}>Referansı kaydet <span>→</span></button></div></div></>;
+  return <><div className="page-heading"><div><p className="eyebrow">BİLGİSAYARDAN EĞİTİM</p><h1>Referans değerleri</h1><p className="muted">Ölçüm aralıklarını tanımlayın; sistem nesneyi otomatik sınıflandırsın.</p></div></div><div className="training-layout"><div className="rules-card card"><div className="card-title"><span>KAYITLI NESNELER</span><span className="muted">{rules.length} referans</span></div>{rules.map((rule) => <div className="rule-row" key={rule.name}><div className={`rule-icon ${rule.color}`}>▰</div><div className="rule-name"><b>{rule.name}</b><small>Boy aralığı</small></div><strong>{rule.min} – {rule.max} cm</strong><button onClick={() => { setRules((current) => current.filter((item) => item.name !== rule.name)); if (supabase) void supabase.from("references").delete().eq("name", rule.name); }}>×</button></div>)}</div><div className="add-rule card"><div className="card-title"><span>YENİ REFERANS EKLE</span></div><label>Nesne adı<input value={name} onChange={(e) => setName(e.target.value)} placeholder="Örn. Makas" /></label><div className="input-row"><label>Minimum (cm)<input value={min} onChange={(e) => setMin(e.target.value)} type="number" step="0.1" placeholder="0" /></label><label>Maksimum (cm)<input value={max} onChange={(e) => setMax(e.target.value)} type="number" step="0.1" placeholder="0" /></label></div><button className="button primary full" onClick={addRule}>Referansı kaydet <span>→</span></button></div></div></>;
 }
