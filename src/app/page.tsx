@@ -85,6 +85,7 @@ export default function Home() {
   const [scanResult, setScanResult] = useState<ScanResult>({ size: 5.1, object: "Silgi", confidence: 96 });
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const scanFrameRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -293,6 +294,18 @@ export default function Home() {
     }
   }
 
+  // Keep the latest scanner available to the automatic timer without restarting it.
+  // eslint-disable-next-line react-hooks/refs
+  scanFrameRef.current = () => {
+    void scanFrame();
+  };
+
+  useEffect(() => {
+    if (!cameraOn) return;
+    const timer = window.setInterval(() => scanFrameRef.current(), 2500);
+    return () => window.clearInterval(timer);
+  }, [cameraOn]);
+
   return (
     <main className="app-shell">
       <header className="topbar">
@@ -353,7 +366,7 @@ export default function Home() {
                   {streamError && <p className="error-text">{streamError}</p>}
                   <div className="camera-actions">
                     <button type="button" className="button secondary" onClick={() => void toggleCamera()}>{cameraOn ? "Kamerayı kapat" : "Kamerayı aç"}</button>
-                    <button type="button" className="button secondary" disabled={!cameraOn || isScanning} onClick={() => void scanFrame()}>{isScanning ? "Taranıyor..." : "A4'ü tara"}</button>
+                    <button type="button" className="button secondary" disabled={!cameraOn} onClick={() => void scanFrame()}>{isScanning ? "Taranıyor..." : "A4'ü tara"}</button>
                     <button type="button" className="button primary" disabled={isScanning} onClick={addMeasurement}>Ölçümü kaydet <span>→</span></button>
                   </div>
                 </div>
