@@ -281,13 +281,13 @@ export default function Home() {
       <div className="workspace">
         <aside className="sidebar">
           <p className="eyebrow">ANA MENÜ</p>
-          <button className={view === "measure" ? "nav-item active" : "nav-item"} onClick={() => setView("measure")}>
+          <button type="button" className={view === "measure" ? "nav-item active" : "nav-item"} onClick={() => setView("measure")}>
             <span>⌖</span> Ölçüm yap
           </button>
-          <button className={view === "dashboard" ? "nav-item active" : "nav-item"} onClick={() => setView("dashboard")}>
+          <button type="button" className={view === "dashboard" ? "nav-item active" : "nav-item"} onClick={() => setView("dashboard")}>
             <span>▥</span> Canlı panel <em>{measurements.length}</em>
           </button>
-          <button className={view === "training" ? "nav-item active" : "nav-item"} onClick={() => setView("training")}>
+          <button type="button" className={view === "training" ? "nav-item active" : "nav-item"} onClick={() => setView("training")}>
             <span>⚙</span> Referans değerleri
           </button>
           <div className="side-help">
@@ -324,9 +324,9 @@ export default function Home() {
                   </div>
                   {streamError && <p className="error-text">{streamError}</p>}
                   <div className="camera-actions">
-                    <button className="button secondary" onClick={toggleCamera}>{cameraOn ? "Kamerayı kapat" : "Kamerayı aç"}</button>
-                    <button className="button secondary" onClick={scanFrame}>A4&apos;ü tara</button>
-                    <button className="button primary" onClick={addMeasurement}>Ölçümü kaydet <span>→</span></button>
+                    <button type="button" className="button secondary" onClick={() => void toggleCamera()}>{cameraOn ? "Kamerayı kapat" : "Kamerayı aç"}</button>
+                    <button type="button" className="button secondary" onClick={() => void scanFrame()}>A4&apos;ü tara</button>
+                    <button type="button" className="button primary" onClick={addMeasurement}>Ölçümü kaydet <span>→</span></button>
                   </div>
                 </div>
                 <div className="result-column">
@@ -376,5 +376,5 @@ function Training({ rules, setRules }: { rules: Rule[]; setRules: React.Dispatch
     }
     setName(""); setMin(""); setMax("");
   }
-  return <><div className="page-heading"><div><p className="eyebrow">BİLGİSAYARDAN EĞİTİM</p><h1>Referans değerleri</h1><p className="muted">Ölçüm aralıklarını tanımlayın; sistem nesneyi otomatik sınıflandırsın.</p></div></div><div className="training-layout"><div className="rules-card card"><div className="card-title"><span>KAYITLI NESNELER</span><span className="muted">{rules.length} referans</span></div>{rules.map((rule) => <div className="rule-row" key={rule.name}><div className={`rule-icon ${rule.color}`}>▰</div><div className="rule-name"><b>{rule.name}</b><small>Boy aralığı</small></div><strong>{rule.min} – {rule.max} cm</strong><button onClick={() => { setRules((current) => current.filter((item) => item.name !== rule.name)); if (supabase) void supabase.from("references").delete().eq("name", rule.name); }}>×</button></div>)}</div><div className="add-rule card"><div className="card-title"><span>YENİ REFERANS EKLE</span></div><label>Nesne adı<input value={name} onChange={(e) => setName(e.target.value)} placeholder="Örn. Makas" /></label><div className="input-row"><label>Minimum (cm)<input value={min} onChange={(e) => setMin(e.target.value)} type="number" step="0.1" placeholder="0" /></label><label>Maksimum (cm)<input value={max} onChange={(e) => setMax(e.target.value)} type="number" step="0.1" placeholder="0" /></label></div><button className="button primary full" onClick={addRule}>Referansı kaydet <span>→</span></button></div></div></>;
+  return <><div className="page-heading"><div><p className="eyebrow">BİLGİSAYARDAN EĞİTİM</p><h1>Referans değerleri</h1><p className="muted">Ölçüm aralıklarını tanımlayın; sistem nesneyi otomatik sınıflandırsın.</p></div></div><div className="training-layout"><div className="rules-card card"><div className="card-title"><span>KAYITLI NESNELER</span><span className="muted">{rules.length} referans</span></div>{rules.map((rule) => <div className="rule-row" key={rule.name}><div className={`rule-icon ${rule.color}`}>▰</div><div className="rule-name"><b>{rule.name}</b><small>Boy aralığı</small></div><strong>{rule.min} – {rule.max} cm</strong><button type="button" onClick={() => { setRules((current) => current.filter((item) => item.name !== rule.name)); if (supabase) void supabase.from("references").delete().eq("name", rule.name); }}>×</button></div>)}</div><div className="add-rule card"><div className="card-title"><span>YENİ REFERANS EKLE</span></div><label>Nesne adı<input value={name} onChange={(e) => setName(e.target.value)} placeholder="Örn. Makas" /></label><div className="input-row"><label>Minimum (cm)<input value={min} onChange={(e) => setMin(e.target.value)} type="number" step="0.1" placeholder="0" /></label><label>Maksimum (cm)<input value={max} onChange={(e) => setMax(e.target.value)} type="number" step="0.1" placeholder="0" /></label></div><button type="button" className="button primary full" onClick={addRule}>Referansı kaydet <span>→</span></button></div></div></>;
 }
