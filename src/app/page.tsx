@@ -33,7 +33,6 @@ declare global {
     cv?: CvApi & { onRuntimeInitialized?: () => void };
   }
 }
-
 type Measurement = {
   id: number;
   object: string;
@@ -62,13 +61,9 @@ function loadOpenCv(): Promise<CvApi> {
     script.async = true;
     script.onerror = () => reject(new Error("OpenCV.js yüklenemedi"));
     script.onload = () => {
-      if (window.cv?.Mat) {
-        resolve(window.cv);
-      } else if (window.cv) {
-        window.cv.onRuntimeInitialized = () => window.cv && resolve(window.cv);
-      } else {
-        reject(new Error("OpenCV.js hazır değil"));
-      }
+      if (window.cv?.Mat) resolve(window.cv);
+      else if (window.cv) window.cv.onRuntimeInitialized = () => window.cv && resolve(window.cv);
+      else reject(new Error("OpenCV.js hazır değil"));
     };
     document.head.appendChild(script);
   });
@@ -85,7 +80,6 @@ export default function Home() {
   const [scanResult, setScanResult] = useState<ScanResult>({ size: 5.1, object: "Silgi", confidence: 96 });
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const scanFrameRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -216,8 +210,9 @@ export default function Home() {
 
     setIsScanning(true);
     setScanStatus("Görüntü işleniyor...");
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+    const scale = Math.min(1, 640 / video.videoWidth);
+    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
     canvas.getContext("2d")?.drawImage(video, 0, 0);
 
     try {
@@ -357,18 +352,6 @@ export default function Home() {
     if (ratio < 0.45 || ratio > 2.2) return null;
     return { area, rect: { x: minX, y: minY, width: boxWidth, height: boxHeight } };
   }
-
-  // Keep the latest scanner available to the automatic timer without restarting it.
-  // eslint-disable-next-line react-hooks/refs
-  scanFrameRef.current = () => {
-    void scanFrame();
-  };
-
-  useEffect(() => {
-    if (!cameraOn) return;
-    const timer = window.setInterval(() => scanFrameRef.current(), 2500);
-    return () => window.clearInterval(timer);
-  }, [cameraOn]);
 
   return (
     <main className="app-shell">
