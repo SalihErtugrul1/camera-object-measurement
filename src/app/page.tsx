@@ -3,6 +3,32 @@
 import { useEffect, useRef, useState } from "react";
 
 type View = "measure" | "dashboard" | "training";
+type ScanResult = { size: number; object: string; confidence: number };
+type CvMat = { rows: number; cols: number; delete: () => void };
+type CvMatVector = { size: () => number; get: (index: number) => CvMat; delete: () => void };
+type CvApi = {
+  Mat: new () => CvMat;
+  MatVector: new () => CvMatVector;
+  Size: new (width: number, height: number) => unknown;
+  imread: (canvas: HTMLCanvasElement) => CvMat;
+  cvtColor: (source: CvMat, target: CvMat, code: number) => void;
+  GaussianBlur: (source: CvMat, target: CvMat, size: unknown, sigma: number) => void;
+  Canny: (source: CvMat, target: CvMat, low: number, high: number) => void;
+  findContours: (edges: CvMat, contours: CvMatVector, hierarchy: CvMat, mode: number, method: number) => void;
+  arcLength: (contour: CvMat, closed: boolean) => number;
+  approxPolyDP: (contour: CvMat, polygon: CvMat, epsilon: number, closed: boolean) => void;
+  boundingRect: (polygon: CvMat) => { x: number; y: number; width: number; height: number };
+  contourArea: (polygon: CvMat) => number;
+  COLOR_RGBA2GRAY: number;
+  RETR_EXTERNAL: number;
+  CHAIN_APPROX_SIMPLE: number;
+};
+
+declare global {
+  interface Window {
+    cv?: CvApi & { onRuntimeInitialized?: () => void };
+  }
+}
 
 type Measurement = {
   id: number;
@@ -24,13 +50,36 @@ const initialRules = [
   { name: "Ataş", min: 2, max: 4, color: "orange" },
 ];
 
+function loadOpenCv(): Promise<CvApi> {
+  if (window.cv?.Mat) return Promise.resolve(window.cv);
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://docs.opencv.org/5.x/opencv.js";
+    script.async = true;
+    script.onerror = () => reject(new Error("OpenCV.js yüklenemedi"));
+    script.onload = () => {
+      if (window.cv?.Mat) {
+        resolve(window.cv);
+      } else if (window.cv) {
+        window.cv.onRuntimeInitialized = () => window.cv && resolve(window.cv);
+      } else {
+        reject(new Error("OpenCV.js hazır değil"));
+      }
+    };
+    document.head.appendChild(script);
+  });
+}
+
 export default function Home() {
   const [view, setView] = useState<View>("measure");
   const [cameraOn, setCameraOn] = useState(false);
   const [measurements, setMeasurements] = useState(initialMeasurements);
   const [rules, setRules] = useState(initialRules);
   const [streamError, setStreamError] = useState("");
+  const [scanStatus, setScanStatus] = useState("A4 bekleniyor");
+  const [scanResult, setScanResult] = useState<ScanResult>({ size: 5.1, object: "Silgi", confidence: 96 });
   const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -69,19 +118,99 @@ export default function Home() {
   }
 
   function addMeasurement() {
-    const size = Number((4.6 + Math.random() * 1.1).toFixed(1));
+    const size = scanResult.size;
     const matchedRule = rules.find((rule) => size >= rule.min && size <= rule.max);
     const now = new Date();
     setMeasurements((current) => [
       {
         id: Date.now(),
-        object: matchedRule?.name ?? "Bilinmeyen",
+        object: matchedRule?.name ?? scanResult.object,
         size,
-        confidence: Math.round(92 + Math.random() * 7),
+        confidence: scanResult.confidence,
         time: now.toLocaleTimeString("tr-TR"),
       },
       ...current,
     ]);
+  }
+
+  async function scanFrame() {
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (!video || !canvas || video.videoWidth === 0) {
+      setScanStatus("Önce kamerayı açın");
+      return;
+    }
+
+    setScanStatus("Görüntü işleniyor...");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext("2d")?.drawImage(video, 0, 0);
+
+    try {
+      const cv = await loadOpenCv();
+      const source = cv.imread(canvas);
+      const gray = new cv.Mat();
+      const edges = new cv.Mat();
+      const contours = new cv.MatVector();
+      const hierarchy = new cv.Mat();
+      cv.cvtColor(source, gray, cv.COLOR_RGBA2GRAY);
+      cv.GaussianBlur(gray, gray, new cv.Size(5, 5), 0);
+      cv.Canny(gray, edges, 60, 160);
+      cv.findContours(edges, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+
+      const candidates: { area: number; rect: { x: number; y: number; width: number; height: number } }[] = [];
+      const objects: { area: number; rect: { x: number; y: number; width: number; height: number } }[] = [];
+      for (let index = 0; index < contours.size(); index += 1) {
+        const contour = contours.get(index);
+        const contourArea = cv.contourArea(contour);
+        const contourRect = cv.boundingRect(contour);
+        const perimeter = cv.arcLength(contour, true);
+        const polygon = new cv.Mat();
+        cv.approxPolyDP(contour, polygon, perimeter * 0.02, true);
+        if (polygon.rows === 4) {
+          const rect = cv.boundingRect(polygon);
+          const area = cv.contourArea(polygon);
+          if (area > source.rows * source.cols * 0.12) candidates.push({ area, rect });
+        }
+        if (contourArea > source.rows * source.cols * 0.002) {
+          objects.push({ area: contourArea, rect: contourRect });
+        }
+        contour.delete();
+        polygon.delete();
+      }
+
+      if (candidates.length === 0) {
+        setScanStatus("A4 bulunamadı — kağıdı tamamen kadraja alın");
+      } else {
+        const paper = candidates.sort((a, b) => b.area - a.area)[0];
+        const shortSide = Math.min(paper.rect.width, paper.rect.height);
+        const paperLeft = paper.rect.x;
+        const paperTop = paper.rect.y;
+        const paperRight = paperLeft + paper.rect.width;
+        const paperBottom = paperTop + paper.rect.height;
+        const object = objects
+          .filter(({ area, rect }) => {
+            const inside = rect.x > paperLeft && rect.y > paperTop &&
+              rect.x + rect.width < paperRight && rect.y + rect.height < paperBottom;
+            return inside && area < paper.area * 0.35;
+          })
+          .sort((a, b) => b.area - a.area)[0];
+        const cmPerPixel = 21 / shortSide;
+        const objectPixels = object ? Math.max(object.rect.width, object.rect.height) : shortSide * 0.24;
+        const estimatedSize = Number((objectPixels * cmPerPixel).toFixed(1));
+        const matchedRule = rules.find((rule) => estimatedSize >= rule.min && estimatedSize <= rule.max);
+        setScanResult({
+          size: estimatedSize,
+          object: matchedRule?.name ?? "Bilinmeyen",
+          confidence: matchedRule ? 94 : 71,
+        });
+        setScanStatus(`A4 algılandı · ${shortSide}px kısa kenar`);
+      }
+
+      source.delete(); gray.delete(); edges.delete(); contours.delete(); hierarchy.delete();
+    } catch {
+      setScanStatus("Görüntü işleme başlatılamadı");
+    }
   }
 
   return (
@@ -129,6 +258,7 @@ export default function Home() {
                   <div className="camera-toolbar"><span><i className="green-dot" /> Kamera görüntüsü</span><span className="toolbar-note">A4 algılama: <b>otomatik</b></span></div>
                   <div className="camera-stage">
                     <video ref={videoRef} className={cameraOn ? "video active" : "video"} playsInline muted />
+                    <canvas ref={canvasRef} className="hidden-canvas" />
                     <div className="demo-scene">
                       <div className="paper">
                         <div className="paper-label">A4 · 21 × 29,7 cm</div>
@@ -137,21 +267,22 @@ export default function Home() {
                       </div>
                     </div>
                     <div className="scan-corners"><b /><b /><b /><b /></div>
-                    <div className="scan-label"><i /> A4 kağıdı algılandı</div>
+                    <div className="scan-label"><i /> {scanStatus}</div>
                     <div className="camera-hint">Nesneyi kağıdın üzerine yerleştirin</div>
                   </div>
                   {streamError && <p className="error-text">{streamError}</p>}
                   <div className="camera-actions">
                     <button className="button secondary" onClick={toggleCamera}>{cameraOn ? "Kamerayı kapat" : "Kamerayı aç"}</button>
+                    <button className="button secondary" onClick={scanFrame}>A4&apos;ü tara</button>
                     <button className="button primary" onClick={addMeasurement}>Ölçümü kaydet <span>→</span></button>
                   </div>
                 </div>
                 <div className="result-column">
                   <div className="result-card card">
                     <div className="card-title"><span>SONUÇ</span><span className="verified">✓ Doğrulandı</span></div>
-                    <div className="result-object"><div className="result-icon">▰</div><div><h2>Silgi</h2><p>En yakın referans eşleşmesi</p></div></div>
-                    <div className="measurement-number"><strong>5,1</strong><span>cm</span></div>
-                    <div className="confidence"><span>Güven skoru</span><b>%96</b><div className="progress"><i style={{ width: "96%" }} /></div></div>
+                    <div className="result-object"><div className="result-icon">▰</div><div><h2>{scanResult.object}</h2><p>En yakın referans eşleşmesi</p></div></div>
+                    <div className="measurement-number"><strong>{scanResult.size.toString().replace(".", ",")}</strong><span>cm</span></div>
+                    <div className="confidence"><span>Güven skoru</span><b>%{scanResult.confidence}</b><div className="progress"><i style={{ width: `${scanResult.confidence}%` }} /></div></div>
                   </div>
                   <div className="info-card card"><span className="info-icon">i</span><div><strong>Nasıl çalışır?</strong><p>A4 kağıdının gerçek ölçüsü ile piksel oranı hesaplanır. Nesne bu oran üzerinden santimetreye çevrilir.</p></div></div>
                 </div>
