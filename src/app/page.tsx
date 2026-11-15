@@ -78,6 +78,7 @@ export default function Home() {
   const [measurements, setMeasurements] = useState(initialMeasurements);
   const [rules, setRules] = useState(initialRules);
   const [streamError, setStreamError] = useState("");
+  const [isScanning, setIsScanning] = useState(false);
   const [scanStatus, setScanStatus] = useState("A4 bekleniyor");
   const [scanResult, setScanResult] = useState<ScanResult>({ size: 5.1, object: "Silgi", confidence: 96 });
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -85,10 +86,16 @@ export default function Home() {
 
   useEffect(() => {
     const video = videoRef.current;
-    return () => {
+    const stopStream = () => {
       (video?.srcObject as MediaStream | null)
         ?.getTracks()
         .forEach((track) => track.stop());
+      if (video) video.srcObject = null;
+    };
+    window.addEventListener("pagehide", stopStream);
+    return () => {
+      window.removeEventListener("pagehide", stopStream);
+      stopStream();
     };
   }, []);
 
@@ -137,10 +144,7 @@ export default function Home() {
 
   async function toggleCamera() {
     if (cameraOn) {
-      (videoRef.current?.srcObject as MediaStream | null)
-        ?.getTracks()
-        .forEach((track) => track.stop());
-      if (videoRef.current) videoRef.current.srcObject = null;
+      stopCamera();
       setCameraOn(false);
       return;
     }
@@ -157,8 +161,19 @@ export default function Home() {
       setStreamError("");
       setCameraOn(true);
     } catch {
-      setStreamError("Kamera izni alınamadı. Demo görüntüsüyle devam edebilirsiniz.");
+      setStreamError("Kamera izni alınamadı. Tarayıcı ayarlarından kamera iznini açın.");
       setCameraOn(false);
+    }
+  }
+
+  function stopCamera() {
+    const video = videoRef.current;
+    (video?.srcObject as MediaStream | null)
+      ?.getTracks()
+      .forEach((track) => track.stop());
+    if (video) {
+      video.pause();
+      video.srcObject = null;
     }
   }
 
@@ -193,6 +208,7 @@ export default function Home() {
       return;
     }
 
+    setIsScanning(true);
     setScanStatus("Görüntü işleniyor...");
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
@@ -211,6 +227,7 @@ export default function Home() {
       cv.findContours(edges, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
 
       const candidates: { area: number; rect: { x: number; y: number; width: number; height: number } }[] = [];
+      const rectangles: { area: number; rect: { x: number; y: number; width: number; height: number } }[] = [];
       const objects: { area: number; rect: { x: number; y: number; width: number; height: number } }[] = [];
       for (let index = 0; index < contours.size(); index += 1) {
         const contour = contours.get(index);
@@ -224,6 +241,10 @@ export default function Home() {
           const area = cv.contourArea(polygon);
           if (area > source.rows * source.cols * 0.12) candidates.push({ area, rect });
         }
+        if (contourArea > source.rows * source.cols * 0.12) {
+          const ratio = contourRect.width / Math.max(contourRect.height, 1);
+          if (ratio > 0.55 && ratio < 1.8) rectangles.push({ area: contourArea, rect: contourRect });
+        }
         if (contourArea > source.rows * source.cols * 0.002) {
           objects.push({ area: contourArea, rect: contourRect });
         }
@@ -231,10 +252,11 @@ export default function Home() {
         polygon.delete();
       }
 
-      if (candidates.length === 0) {
+      const paperCandidates = candidates.length > 0 ? candidates : rectangles;
+      if (paperCandidates.length === 0) {
         setScanStatus("A4 bulunamadı — kağıdı tamamen kadraja alın");
       } else {
-        const paper = candidates.sort((a, b) => b.area - a.area)[0];
+        const paper = paperCandidates.sort((a, b) => b.area - a.area)[0];
         const shortSide = Math.min(paper.rect.width, paper.rect.height);
         const paperLeft = paper.rect.x;
         const paperTop = paper.rect.y;
@@ -262,6 +284,8 @@ export default function Home() {
       source.delete(); gray.delete(); edges.delete(); contours.delete(); hierarchy.delete();
     } catch {
       setScanStatus("Görüntü işleme başlatılamadı");
+    } finally {
+      setIsScanning(false);
     }
   }
 
@@ -309,7 +333,7 @@ export default function Home() {
                 <div className="camera-card card">
                   <div className="camera-toolbar"><span><i className="green-dot" /> Kamera görüntüsü</span><span className="toolbar-note">A4 algılama: <b>otomatik</b></span></div>
                   <div className="camera-stage">
-                    <video ref={videoRef} className={cameraOn ? "video active" : "video"} playsInline muted />
+                    <video ref={videoRef} className={cameraOn ? "video active" : "video"} playsInline muted autoPlay />
                     <canvas ref={canvasRef} className="hidden-canvas" />
                     <div className="demo-scene">
                       <div className="paper">
@@ -325,8 +349,8 @@ export default function Home() {
                   {streamError && <p className="error-text">{streamError}</p>}
                   <div className="camera-actions">
                     <button type="button" className="button secondary" onClick={() => void toggleCamera()}>{cameraOn ? "Kamerayı kapat" : "Kamerayı aç"}</button>
-                    <button type="button" className="button secondary" onClick={() => void scanFrame()}>A4&apos;ü tara</button>
-                    <button type="button" className="button primary" onClick={addMeasurement}>Ölçümü kaydet <span>→</span></button>
+                    <button type="button" className="button secondary" disabled={!cameraOn || isScanning} onClick={() => void scanFrame()}>{isScanning ? "Taranıyor..." : "A4'ü tara"}</button>
+                    <button type="button" className="button primary" disabled={isScanning} onClick={addMeasurement}>Ölçümü kaydet <span>→</span></button>
                   </div>
                 </div>
                 <div className="result-column">
