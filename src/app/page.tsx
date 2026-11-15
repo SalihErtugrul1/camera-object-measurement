@@ -165,6 +165,7 @@ export default function Home() {
       setScanStatus("Kamera görüntüsü hazır değil");
       return;
     }
+
     const sourceWidth = video.videoWidth || video.clientWidth;
     const sourceHeight = video.videoHeight || video.clientHeight;
     if (sourceWidth === 0 || sourceHeight === 0) {
@@ -194,6 +195,13 @@ export default function Home() {
     stopCamera();
     setCameraOn(false);
     setScanStatus("Fotoğraf çekildi · nesnenin iki ucuna dokunun");
+  }
+
+  function handleCapturePress(event: React.PointerEvent<HTMLButtonElement>) {
+    if (event.pointerType === "mouse") return;
+    event.preventDefault();
+    event.stopPropagation();
+    capturePhoto();
   }
 
   function handlePhotoTap(event: React.MouseEvent<HTMLDivElement>) {
@@ -291,14 +299,11 @@ export default function Home() {
                     <button
                       type="button"
                       className="button secondary"
-                      disabled={!cameraOn || Boolean(capturedPhoto)}
-                      onClick={capturePhoto}
-                      onPointerUp={(event) => {
-                        if (event.pointerType !== "mouse") {
-                          event.preventDefault();
-                          capturePhoto();
-                        }
+                      disabled={Boolean(capturedPhoto)}
+                      onClick={(event) => {
+                        if (event.detail > 0) capturePhoto();
                       }}
+                      onPointerDown={handleCapturePress}
                     >Fotoğraf çek</button>
                     {capturedPhoto && <button type="button" className="button secondary" onClick={retakePhoto}>Yeniden çek</button>}
                     <button type="button" className="button primary" onClick={addMeasurement}>Ölçümü kaydet <span>→</span></button>
