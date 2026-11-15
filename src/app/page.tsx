@@ -210,6 +210,7 @@ export default function Home() {
       setScanStatus("Önce kamerayı açın");
       return;
     }
+    if (isScanning) return;
 
     setIsScanning(true);
     setScanStatus("Görüntü işleniyor...");
@@ -258,40 +259,94 @@ export default function Home() {
       }
 
       const paperCandidates = candidates.length > 0 ? candidates : rectangles;
-      if (paperCandidates.length === 0) {
-        setScanStatus("A4 bulunamadı — kağıdı tamamen kadraja alın");
+      if (paperCandidates.length > 0) {
+        updateScanResult(paperCandidates.sort((a, b) => b.area - a.area)[0], objects);
       } else {
-        const paper = paperCandidates.sort((a, b) => b.area - a.area)[0];
-        const shortSide = Math.min(paper.rect.width, paper.rect.height);
-        const paperLeft = paper.rect.x;
-        const paperTop = paper.rect.y;
-        const paperRight = paperLeft + paper.rect.width;
-        const paperBottom = paperTop + paper.rect.height;
-        const object = objects
-          .filter(({ area, rect }) => {
-            const inside = rect.x > paperLeft && rect.y > paperTop &&
-              rect.x + rect.width < paperRight && rect.y + rect.height < paperBottom;
-            return inside && area < paper.area * 0.35;
-          })
-          .sort((a, b) => b.area - a.area)[0];
-        const cmPerPixel = 21 / shortSide;
-        const objectPixels = object ? Math.max(object.rect.width, object.rect.height) : shortSide * 0.24;
-        const estimatedSize = Number((objectPixels * cmPerPixel).toFixed(1));
-        const matchedRule = rules.find((rule) => estimatedSize >= rule.min && estimatedSize <= rule.max);
-        setScanResult({
-          size: estimatedSize,
-          object: matchedRule?.name ?? "Bilinmeyen",
-          confidence: matchedRule ? 94 : 71,
-        });
-        setScanStatus(`A4 algılandı · ${shortSide}px kısa kenar`);
+        const fallback = detectBrightPaper(canvas);
+        if (fallback) {
+          updateScanResult(fallback, []);
+        } else {
+          setScanStatus("A4 bulunamadı — kağıdın dört kenarını kadraja alın");
+        }
       }
 
       source.delete(); gray.delete(); edges.delete(); bright.delete(); contours.delete(); hierarchy.delete();
     } catch {
-      setScanStatus("Görüntü işleme başlatılamadı");
+      const fallback = detectBrightPaper(canvas);
+      if (fallback) {
+        updateScanResult(fallback, []);
+      } else {
+        setScanStatus("A4 bulunamadı — kağıdın dört kenarını kadraja alın");
+      }
     } finally {
       setIsScanning(false);
     }
+  }
+
+  function updateScanResult(
+    paper: { area: number; rect: { x: number; y: number; width: number; height: number } },
+    objects: { area: number; rect: { x: number; y: number; width: number; height: number } }[],
+  ) {
+    const shortSide = Math.min(paper.rect.width, paper.rect.height);
+    const paperLeft = paper.rect.x;
+    const paperTop = paper.rect.y;
+    const paperRight = paperLeft + paper.rect.width;
+    const paperBottom = paperTop + paper.rect.height;
+    const object = objects
+      .filter(({ area, rect }) => {
+        const inside = rect.x > paperLeft && rect.y > paperTop &&
+          rect.x + rect.width < paperRight && rect.y + rect.height < paperBottom;
+        return inside && area < paper.area * 0.35;
+      })
+      .sort((a, b) => b.area - a.area)[0];
+    const cmPerPixel = 21 / shortSide;
+    const objectPixels = object ? Math.max(object.rect.width, object.rect.height) : shortSide * 0.24;
+    const estimatedSize = Number((objectPixels * cmPerPixel).toFixed(1));
+    const matchedRule = rules.find((rule) => estimatedSize >= rule.min && estimatedSize <= rule.max);
+    setScanResult({
+      size: estimatedSize,
+      object: matchedRule?.name ?? "Bilinmeyen",
+      confidence: matchedRule ? 94 : 71,
+    });
+    setScanStatus(`A4 algılandı · ${shortSide}px kısa kenar`);
+  }
+
+  function detectBrightPaper(canvas: HTMLCanvasElement) {
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) return null;
+    const { data, width, height } = context.getImageData(0, 0, canvas.width, canvas.height);
+    let minX = width;
+    let minY = height;
+    let maxX = 0;
+    let maxY = 0;
+    let brightPixels = 0;
+    const step = Math.max(2, Math.floor(Math.min(width, height) / 360));
+
+    for (let y = 0; y < height; y += step) {
+      for (let x = 0; x < width; x += step) {
+        const index = (y * width + x) * 4;
+        const red = data[index];
+        const green = data[index + 1];
+        const blue = data[index + 2];
+        const average = (red + green + blue) / 3;
+        const neutral = Math.max(red, green, blue) - Math.min(red, green, blue) < 70;
+        if (average > 145 && neutral) {
+          brightPixels += 1;
+          minX = Math.min(minX, x);
+          minY = Math.min(minY, y);
+          maxX = Math.max(maxX, x);
+          maxY = Math.max(maxY, y);
+        }
+      }
+    }
+
+    const boxWidth = maxX - minX;
+    const boxHeight = maxY - minY;
+    const area = boxWidth * boxHeight;
+    if (brightPixels < 100 || area < width * height * 0.08) return null;
+    const ratio = boxWidth / Math.max(boxHeight, 1);
+    if (ratio < 0.45 || ratio > 2.2) return null;
+    return { area, rect: { x: minX, y: minY, width: boxWidth, height: boxHeight } };
   }
 
   // Keep the latest scanner available to the automatic timer without restarting it.
