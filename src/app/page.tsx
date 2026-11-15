@@ -16,6 +16,7 @@ type CvApi = {
   cvtColor: (source: CvMat, target: CvMat, code: number) => void;
   GaussianBlur: (source: CvMat, target: CvMat, size: unknown, sigma: number) => void;
   Canny: (source: CvMat, target: CvMat, low: number, high: number) => void;
+  threshold: (source: CvMat, target: CvMat, threshold: number, maxValue: number, type: number) => void;
   findContours: (edges: CvMat, contours: CvMatVector, hierarchy: CvMat, mode: number, method: number) => void;
   arcLength: (contour: CvMat, closed: boolean) => number;
   approxPolyDP: (contour: CvMat, polygon: CvMat, epsilon: number, closed: boolean) => void;
@@ -24,6 +25,7 @@ type CvApi = {
   COLOR_RGBA2GRAY: number;
   RETR_EXTERNAL: number;
   CHAIN_APPROX_SIMPLE: number;
+  THRESH_BINARY: number;
 };
 
 declare global {
@@ -219,12 +221,14 @@ export default function Home() {
       const source = cv.imread(canvas);
       const gray = new cv.Mat();
       const edges = new cv.Mat();
+      const bright = new cv.Mat();
       const contours = new cv.MatVector();
       const hierarchy = new cv.Mat();
       cv.cvtColor(source, gray, cv.COLOR_RGBA2GRAY);
       cv.GaussianBlur(gray, gray, new cv.Size(5, 5), 0);
       cv.Canny(gray, edges, 60, 160);
-      cv.findContours(edges, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+      cv.threshold(gray, bright, 165, 255, cv.THRESH_BINARY);
+      cv.findContours(bright, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
 
       const candidates: { area: number; rect: { x: number; y: number; width: number; height: number } }[] = [];
       const rectangles: { area: number; rect: { x: number; y: number; width: number; height: number } }[] = [];
@@ -239,9 +243,9 @@ export default function Home() {
         if (polygon.rows === 4) {
           const rect = cv.boundingRect(polygon);
           const area = cv.contourArea(polygon);
-          if (area > source.rows * source.cols * 0.12) candidates.push({ area, rect });
+          if (area > source.rows * source.cols * 0.08) candidates.push({ area, rect });
         }
-        if (contourArea > source.rows * source.cols * 0.12) {
+        if (contourArea > source.rows * source.cols * 0.08) {
           const ratio = contourRect.width / Math.max(contourRect.height, 1);
           if (ratio > 0.55 && ratio < 1.8) rectangles.push({ area: contourArea, rect: contourRect });
         }
@@ -281,7 +285,7 @@ export default function Home() {
         setScanStatus(`A4 algılandı · ${shortSide}px kısa kenar`);
       }
 
-      source.delete(); gray.delete(); edges.delete(); contours.delete(); hierarchy.delete();
+      source.delete(); gray.delete(); edges.delete(); bright.delete(); contours.delete(); hierarchy.delete();
     } catch {
       setScanStatus("Görüntü işleme başlatılamadı");
     } finally {
