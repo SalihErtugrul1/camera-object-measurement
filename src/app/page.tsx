@@ -171,6 +171,8 @@ export default function Home() {
 
   function stopCamera() {
     const video = videoRef.current;
+    setIsScanning(false);
+    setScanStatus("Kamera kapalı");
     (video?.srcObject as MediaStream | null)
       ?.getTracks()
       .forEach((track) => track.stop());
@@ -219,6 +221,13 @@ export default function Home() {
     canvas.getContext("2d")?.drawImage(video, 0, 0);
 
     try {
+      const brightPaper = detectBrightPaper(canvas);
+      if (brightPaper) {
+        updateScanResult(brightPaper, []);
+        setIsScanning(false);
+        return;
+      }
+
       const cv = await loadOpenCv();
       const source = cv.imread(canvas);
       const gray = new cv.Mat();
@@ -320,7 +329,7 @@ export default function Home() {
     let maxX = 0;
     let maxY = 0;
     let brightPixels = 0;
-    const step = Math.max(2, Math.floor(Math.min(width, height) / 360));
+    const step = Math.max(2, Math.floor(Math.min(width, height) / 420));
 
     for (let y = 0; y < height; y += step) {
       for (let x = 0; x < width; x += step) {
@@ -329,8 +338,8 @@ export default function Home() {
         const green = data[index + 1];
         const blue = data[index + 2];
         const average = (red + green + blue) / 3;
-        const neutral = Math.max(red, green, blue) - Math.min(red, green, blue) < 70;
-        if (average > 145 && neutral) {
+        const neutral = Math.max(red, green, blue) - Math.min(red, green, blue) < 105;
+        if (average > 115 && neutral) {
           brightPixels += 1;
           minX = Math.min(minX, x);
           minY = Math.min(minY, y);
