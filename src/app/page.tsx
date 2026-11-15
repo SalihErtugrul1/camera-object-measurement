@@ -38,8 +38,8 @@ export default function Home() {
   const [photoSize, setPhotoSize] = useState({ width: 0, height: 0 });
   const [objectPoints, setObjectPoints] = useState<{ x: number; y: number }[]>([]);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
   const photoRef = useRef<HTMLImageElement>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -158,50 +158,26 @@ export default function Home() {
     }
   }
 
-  function capturePhoto() {
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    if (!video || !canvas) {
-      setScanStatus("Kamera görüntüsü hazır değil");
-      return;
-    }
-
-    const sourceWidth = video.videoWidth || video.clientWidth;
-    const sourceHeight = video.videoHeight || video.clientHeight;
-    if (sourceWidth === 0 || sourceHeight === 0) {
-      setScanStatus("Kamera görüntüsü henüz hazır değil");
-      return;
-    }
-    const sourceRatio = sourceWidth / sourceHeight;
-    const paperRatio = 21 / 29.7;
-    let sourceX = 0;
-    let sourceY = 0;
-    if (sourceRatio > paperRatio) {
-      const cropWidth = Math.round(sourceHeight * paperRatio);
-      sourceX = Math.round((sourceWidth - cropWidth) / 2);
-      canvas.width = 840;
-      canvas.height = 1188;
-      canvas.getContext("2d")?.drawImage(video, sourceX, 0, cropWidth, sourceHeight, 0, 0, canvas.width, canvas.height);
-    } else {
-      const cropHeight = Math.round(sourceWidth / paperRatio);
-      sourceY = Math.round((sourceHeight - cropHeight) / 2);
-      canvas.width = 840;
-      canvas.height = 1188;
-      canvas.getContext("2d")?.drawImage(video, 0, sourceY, sourceWidth, cropHeight, 0, 0, canvas.width, canvas.height);
-    }
-    setCapturedPhoto(canvas.toDataURL("image/jpeg", 0.88));
-    setPhotoSize({ width: canvas.width, height: canvas.height });
-    setObjectPoints([]);
-    stopCamera();
-    setCameraOn(false);
-    setScanStatus("Fotoğraf çekildi · nesnenin iki ucuna dokunun");
-  }
-
-  function handleCapturePress(event: React.PointerEvent<HTMLButtonElement>) {
-    if (event.pointerType === "mouse") return;
-    event.preventDefault();
-    event.stopPropagation();
-    capturePhoto();
+  function handlePhotoFile(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const imageUrl = String(reader.result);
+      const image = new Image();
+      image.onload = () => {
+        setCapturedPhoto(imageUrl);
+        setPhotoSize({ width: image.naturalWidth, height: image.naturalHeight });
+        setObjectPoints([]);
+        stopCamera();
+        setCameraOn(false);
+        setScanStatus("Fotoğraf çekildi · nesnenin iki ucuna dokunun");
+      };
+      image.src = imageUrl;
+    };
+    reader.onerror = () => setScanStatus("Fotoğraf okunamadı, tekrar deneyin");
+    reader.readAsDataURL(file);
+    event.target.value = "";
   }
 
   function handlePhotoTap(event: React.MouseEvent<HTMLDivElement>) {
@@ -296,15 +272,8 @@ export default function Home() {
                   {streamError && <p className="error-text">{streamError}</p>}
                   <div className="camera-actions">
                     <button type="button" className="button secondary" onClick={() => void toggleCamera()}>{cameraOn ? "Kamerayı kapat" : "Kamerayı aç"}</button>
-                    <button
-                      type="button"
-                      className="button secondary"
-                      disabled={Boolean(capturedPhoto)}
-                      onClick={(event) => {
-                        if (event.detail > 0) capturePhoto();
-                      }}
-                      onPointerDown={handleCapturePress}
-                    >Fotoğraf çek</button>
+                    <input id="photo-input" ref={photoInputRef} className="photo-input" type="file" accept="image/*" capture="environment" onChange={handlePhotoFile} />
+                    <label className={`button secondary${capturedPhoto ? " disabled-label" : ""}`} htmlFor="photo-input">Fotoğraf çek</label>
                     {capturedPhoto && <button type="button" className="button secondary" onClick={retakePhoto}>Yeniden çek</button>}
                     <button type="button" className="button primary" onClick={addMeasurement}>Ölçümü kaydet <span>→</span></button>
                   </div>
